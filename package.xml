@@ -5,7 +5,7 @@
     <version>0.0.0</version>
     <description>Estimates the camera mount rotation and intrinsics from feature flow, telemetry and terrain.</description>
     <maintainer email="wggajda@gmail.com">Wojciech Gajda</maintainer>
-    <license>TODO</license>
+    <license>Apache-2.0</license>
 
     <buildtool_depend>ament_cmake</buildtool_depend>
 

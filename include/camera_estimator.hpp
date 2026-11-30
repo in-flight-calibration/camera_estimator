@@ -1,10 +1,13 @@
 #pragma once
 
+#include <calibration.hpp>
 #include <camera_model.hpp>
-#include <fusion.hpp>
+#include <estimate.hpp>
+#include <ifc_tools/common/rotation_utils.hpp>
 #include <ifc_tools/receiver/terrain_receiver.hpp>
-#include <method/features.hpp>
-#include <method/horizon.hpp>
+#include <method/feature/feature_method.hpp>
+#include <method/method.hpp>
+#include <solver/solver.hpp>
 
 #include <Eigen/Core>
 #include <ifc_msgs/msg/camera_info.hpp>
@@ -13,13 +16,10 @@
 #include <rclcpp/rclcpp.hpp>
 
 #include <chrono>
-#include <cmath>
 #include <cstddef>
-#include <cstdint>
 #include <limits>
 #include <memory>
 #include <mutex>
-#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -28,47 +28,17 @@
 namespace camera_estimator
 {
 
-class CameraEstimator : public rclcpp::Node
+using ifc_tools::RotationUtils;
+
+class CameraEstimator final : public rclcpp::Node
 {
 public:
     CameraEstimator()
-        : rclcpp::Node("camera_estimator")
+        : rclcpp::Node("camera_estimator"),
+          _calibration(calibrationParameters(), featureParameters(), solverParameters())
     {
-        constexpr double degree = M_PI / 180.0;
-
-        const auto offset = declare_parameter<std::vector<double>>("camera.offset", {0.0, 0.0, 0.0});
-        const auto roll_pitch_yaw = declare_parameter<std::vector<double>>("camera_estimator.initial.roll_pitch_yaw_deg", {0.0, 0.0, 0.0});
-
-        if (offset.size() != 3 || roll_pitch_yaw.size() != 3)
-        {
-            throw std::invalid_argument("camera.offset and camera_estimator.initial.roll_pitch_yaw_deg must have 3 elements");
-        }
-
-        _features.offset = {offset[0], offset[1], offset[2]};
-        _features.max_range = declare_parameter<double>("camera_estimator.max_range_m", 3000.0);
-
-        _initial_hfov = declare_parameter<double>("camera_estimator.initial.hfov_deg", 60.0) * degree;
-        _initial_roll_pitch_yaw = Eigen::Vector3d(roll_pitch_yaw[0], roll_pitch_yaw[1], roll_pitch_yaw[2]) * degree;
-        _initial_sd << Eigen::Vector3d::Constant(declare_parameter<double>("camera_estimator.initial.rotation_sd_deg", 10.0) * degree),
-            Eigen::Vector2d::Constant(declare_parameter<double>("camera_estimator.initial.focal_length_sd", 0.5)),
-            Eigen::Vector2d::Constant(declare_parameter<double>("camera_estimator.initial.principal_point_sd", 0.05)),
-            declare_parameter<double>("camera_estimator.initial.distortion_sd", 0.1);
-
-        _valid_sd << Eigen::Vector3d::Constant(declare_parameter<double>("camera_estimator.valid_sd.rotation_deg", 0.3) * degree),
-            Eigen::Vector2d::Constant(declare_parameter<double>("camera_estimator.valid_sd.focal_length", 0.01)),
-            Eigen::Vector2d::Constant(declare_parameter<double>("camera_estimator.valid_sd.principal_point", 0.01)),
-            declare_parameter<double>("camera_estimator.valid_sd.distortion", 0.01);
-
         _batch_size = static_cast<std::size_t>(declare_parameter<int>("camera_estimator.batch_size", 100));
-        _horizon_batches = declare_parameter<int>("camera_estimator.horizon_batches", 3);
-        _passes = declare_parameter<int>("camera_estimator.passes", 3);
         _debug = declare_parameter<bool>("camera_estimator.debug", false);
-
-        FusionParameters fusion;
-        fusion.huber_k = declare_parameter<double>("camera_estimator.huber_k", 2.0);
-        fusion.process_noise = declare_parameter<double>("camera_estimator.process_noise", 1e-7);
-        fusion.sd_inflation = declare_parameter<double>("camera_estimator.sd_inflation", 3.0);
-        _fusion = Fusion(fusion);
 
         _terrain = std::make_shared<ifc_tools::TerrainReceiver>(
             "camera_estimator_terrain",
@@ -101,32 +71,75 @@ public:
     }
 
 private:
-    FeatureParameters _features;
-    double _initial_hfov = 0.0;
-    Eigen::Vector3d _initial_roll_pitch_yaw;
-    Vector8 _initial_sd;
-    Vector8 _valid_sd;
+    Calibration _calibration;
     std::size_t _batch_size = 0;
-    int _horizon_batches = 0;
-    int _passes = 0;
     bool _debug = false;
 
     std::mutex _mutex;
     std::vector<ifc_msgs::msg::StreamTelemetry> _buffer;
     bool _reset = false;
 
-    std::optional<Estimate> _estimate;
-    rclcpp::Time _time;
-    std::uint8_t _stage = ifc_msgs::msg::CameraInfo::STAGE_INITIAL_INVALID;
-    int _horizon_count = 0;
-
-    Fusion _fusion;
     std::shared_ptr<ifc_tools::TerrainReceiver> _terrain;
     rclcpp::CallbackGroup::SharedPtr _receive_group;
     rclcpp::CallbackGroup::SharedPtr _update_group;
     rclcpp::Publisher<ifc_msgs::msg::CameraInfo>::SharedPtr _publisher;
     rclcpp::Subscription<ifc_msgs::msg::StreamTelemetry>::SharedPtr _subscription;
     rclcpp::TimerBase::SharedPtr _timer;
+
+    Eigen::Vector3d vectorParameter(const std::string& name)
+    {
+        const auto values = declare_parameter<std::vector<double>>(name, {0.0, 0.0, 0.0});
+
+        if (values.size() != 3)
+        {
+            throw std::invalid_argument(name + " must have 3 elements");
+        }
+
+        return {values[0], values[1], values[2]};
+    }
+
+    CalibrationParameters calibrationParameters()
+    {
+        CalibrationParameters parameters;
+        parameters.initial.fov = RotationUtils::radians(declare_parameter<double>("camera_estimator.initial.fov_deg", RotationUtils::degrees(parameters.initial.fov)));
+        parameters.initial.roll_pitch_yaw = RotationUtils::radians(vectorParameter("camera_estimator.initial.roll_pitch_yaw_deg"));
+        ModelSd& initial_sd = parameters.initial.sd;
+        initial_sd.rotation.setConstant(RotationUtils::radians(declare_parameter<double>("camera_estimator.initial.rotation_sd_deg", RotationUtils::degrees(initial_sd.rotation.x()))));
+        initial_sd.focal_length.setConstant(declare_parameter<double>("camera_estimator.initial.focal_length_sd", initial_sd.focal_length.x()));
+        initial_sd.principal_point.setConstant(declare_parameter<double>("camera_estimator.initial.principal_point_sd", initial_sd.principal_point.x()));
+        initial_sd.distortion = declare_parameter<double>("camera_estimator.initial.distortion_sd", initial_sd.distortion);
+        parameters.horizon_convergence = declare_parameter<double>("camera_estimator.horizon.convergence", parameters.horizon_convergence);
+        parameters.horizon_sd = declare_parameter<double>("camera_estimator.horizon.sd", parameters.horizon_sd);
+        parameters.passes = declare_parameter<int>("camera_estimator.feature.passes", parameters.passes);
+        parameters.feature_convergence = declare_parameter<double>("camera_estimator.feature.convergence", parameters.feature_convergence);
+        ModelSd& process_noise = parameters.process_noise;
+        process_noise.rotation.setConstant(RotationUtils::radians(declare_parameter<double>("camera_estimator.process_noise.rotation_deg", RotationUtils::degrees(process_noise.rotation.x()))));
+        process_noise.focal_length.setConstant(declare_parameter<double>("camera_estimator.process_noise.focal_length", process_noise.focal_length.x()));
+        process_noise.principal_point.setConstant(declare_parameter<double>("camera_estimator.process_noise.principal_point", process_noise.principal_point.x()));
+        process_noise.distortion = declare_parameter<double>("camera_estimator.process_noise.distortion", process_noise.distortion);
+        ModelSd& valid_sd = parameters.valid_sd;
+        valid_sd.rotation.setConstant(RotationUtils::radians(declare_parameter<double>("camera_estimator.valid_sd.rotation_deg", RotationUtils::degrees(valid_sd.rotation.x()))));
+        valid_sd.focal_length.setConstant(declare_parameter<double>("camera_estimator.valid_sd.focal_length", valid_sd.focal_length.x()));
+        valid_sd.principal_point.setConstant(declare_parameter<double>("camera_estimator.valid_sd.principal_point", valid_sd.principal_point.x()));
+        valid_sd.distortion = declare_parameter<double>("camera_estimator.valid_sd.distortion", valid_sd.distortion);
+        return parameters;
+    }
+
+    FeatureParameters featureParameters()
+    {
+        FeatureParameters parameters;
+        parameters.camera_offset = vectorParameter("camera.offset");
+        parameters.max_range = declare_parameter<double>("camera_estimator.feature.max_range_m", parameters.max_range);
+        parameters.sd = declare_parameter<double>("camera_estimator.feature.sd", parameters.sd);
+        return parameters;
+    }
+
+    SolverParameters solverParameters()
+    {
+        SolverParameters parameters;
+        parameters.huber_k = declare_parameter<double>("camera_estimator.huber_k", parameters.huber_k);
+        return parameters;
+    }
 
     void receive(const ifc_msgs::msg::StreamTelemetry& message)
     {
@@ -138,7 +151,7 @@ private:
             _reset = true;
         }
 
-        if (message.complete)
+        if (message.complete && !message.features.frozen)
         {
             _buffer.push_back(message);
         }
@@ -146,7 +159,7 @@ private:
 
     void update()
     {
-        std::vector<ifc_msgs::msg::StreamTelemetry> batch;
+        Batch batch;
         bool reset = false;
 
         {
@@ -154,108 +167,46 @@ private:
 
             if (_buffer.size() >= _batch_size)
             {
-                batch.swap(_buffer);
+                batch.messages.swap(_buffer);
                 reset = std::exchange(_reset, false);
             }
         }
 
-        if (!batch.empty())
+        if (batch.messages.empty())
         {
-            if (reset || !_estimate)
-            {
-                initialize(batch.front());
-            }
-
-            const rclcpp::Time time(batch.back().stream_info.image_timestamp);
-            _estimate = _fusion.predict(*_estimate, (time - _time).seconds());
-            _time = time;
-
-            const auto begin = std::chrono::steady_clock::now();
-            const std::size_t residuals = _horizon_count < _horizon_batches ? updateHorizon(batch) : updateFeatures(batch);
-            const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count();
-
-            if (_debug)
-            {
-                log(batch.size(), residuals, seconds);
-            }
+            return;
         }
 
-        publish();
-    }
-
-    void initialize(const ifc_msgs::msg::StreamTelemetry& message)
-    {
-        const auto& size = message.stream_info.size;
-        Estimate estimate;
-        estimate.model = CameraModel<double>::initial(_initial_hfov, _initial_roll_pitch_yaw, size[0], size[1]);
-        estimate.covariance = _initial_sd.cwiseAbs2().asDiagonal();
-        _estimate = estimate;
-        _stage = ifc_msgs::msg::CameraInfo::STAGE_INITIAL_GUESS;
-        _horizon_count = 0;
-        _time = rclcpp::Time(message.stream_info.image_timestamp);
-    }
-
-    std::size_t updateHorizon(const std::vector<ifc_msgs::msg::StreamTelemetry>& batch)
-    {
-        ++_horizon_count;
-        const auto errors = horizonErrors(batch);
-        const auto estimate = _fusion.update(*_estimate, errors, _estimate->model);
-
-        if (estimate)
+        if (const auto grid = _terrain->grid())
         {
-            _estimate = estimate;
-            _stage = ifc_msgs::msg::CameraInfo::STAGE_ROUGH_ESTIMATION;
+            batch.terrain = *grid;
         }
 
-        return errors.size();
-    }
+        const auto begin = std::chrono::steady_clock::now();
 
-    std::size_t updateFeatures(const std::vector<ifc_msgs::msg::StreamTelemetry>& batch)
-    {
-        const auto grid = _terrain->grid();
-
-        if (!grid)
+        if (!_calibration.update(batch, reset))
         {
-            return 0;
+            return;
         }
 
-        std::optional<Estimate> estimate;
-        CameraModel<double> model = _estimate->model;
-        std::size_t residuals = 0;
+        const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count();
+        _publisher->publish(cameraInfo());
 
-        for (int pass = 0; pass < _passes; ++pass)
+        if (_debug)
         {
-            const auto errors = featureErrors(batch, *grid, model, _features);
-            const auto result = _fusion.update(*_estimate, errors, model);
-
-            if (!result)
-            {
-                return errors.size();
-            }
-
-            estimate = result;
-            model = result->model;
-            residuals = errors.size();
+            log(batch.messages.size(), seconds);
         }
-
-        _estimate = estimate;
-        _stage = ifc_msgs::msg::CameraInfo::STAGE_FINE_ESTIMATION;
-        return residuals;
     }
 
-    bool valid() const
-    {
-        return _estimate && (_estimate->sd().array() <= _valid_sd.array()).all();
-    }
-
-    void publish()
+    // NaN before the first estimate.
+    ifc_msgs::msg::CameraInfo cameraInfo()
     {
         constexpr float nan = std::numeric_limits<float>::quiet_NaN();
 
         ifc_msgs::msg::CameraInfo message;
         message.header.stamp = now();
-        message.status.value = valid() ? ifc_msgs::msg::Status::VALID : ifc_msgs::msg::Status::INVALID;
-        message.stage = _stage;
+        message.status.value = _calibration.valid() ? ifc_msgs::msg::Status::VALID : ifc_msgs::msg::Status::INVALID;
+        message.stage = _calibration.stage();
         message.rotation.fill(nan);
         message.rotation_sd.fill(nan);
         message.focal_length.fill(nan);
@@ -265,46 +216,49 @@ private:
         message.distortion = nan;
         message.distortion_sd = nan;
 
-        if (_estimate)
+        if (!_calibration.estimate())
         {
-            const Eigen::Quaterniond q = _estimate->model.quaternion();
-            const Vector8 x = _estimate->vector();
-            const Vector8 sd = _estimate->sd();
-            message.rotation = {static_cast<float>(q.x()), static_cast<float>(q.y()), static_cast<float>(q.z()), static_cast<float>(q.w())};
-
-            for (int i = 0; i < 3; ++i)
-            {
-                message.rotation_sd[i] = static_cast<float>(sd[i]);
-            }
-
-            for (int i = 0; i < 2; ++i)
-            {
-                message.focal_length[i] = static_cast<float>(x[3 + i]);
-                message.focal_length_sd[i] = static_cast<float>(sd[3 + i]);
-                message.principal_point[i] = static_cast<float>(x[5 + i]);
-                message.principal_point_sd[i] = static_cast<float>(sd[5 + i]);
-            }
-
-            message.distortion = static_cast<float>(x[7]);
-            message.distortion_sd = static_cast<float>(sd[7]);
+            return message;
         }
 
-        _publisher->publish(message);
+        const CameraModel& model = _calibration.estimate()->model;
+        const ModelSd sd = _calibration.estimate()->sd();
+        const Eigen::Quaterniond& q = model.rotation();
+        message.rotation = {static_cast<float>(q.x()), static_cast<float>(q.y()), static_cast<float>(q.z()), static_cast<float>(q.w())};
+
+        for (int i = 0; i < 3; ++i)
+        {
+            message.rotation_sd[i] = static_cast<float>(sd.rotation[i]);
+        }
+
+        for (int i = 0; i < 2; ++i)
+        {
+            message.focal_length[i] = static_cast<float>(model.focalLength()[i]);
+            message.focal_length_sd[i] = static_cast<float>(sd.focal_length[i]);
+            message.principal_point[i] = static_cast<float>(model.principalPoint()[i]);
+            message.principal_point_sd[i] = static_cast<float>(sd.principal_point[i]);
+        }
+
+        message.distortion = static_cast<float>(model.distortion());
+        message.distortion_sd = static_cast<float>(sd.distortion);
+        return message;
     }
 
-    void log(std::size_t frames, std::size_t residuals, double seconds) const
+    void log(std::size_t frames, double seconds) const
     {
-        constexpr double degree = M_PI / 180.0;
-        const CameraModel<double>& model = _estimate->model;
-        const Eigen::Vector3d rpy = model.rollPitchYaw() / degree;
-        const Vector8 sd = _estimate->sd();
+        const CameraModel& model = _calibration.estimate()->model;
+        const ModelSd sd = _calibration.estimate()->sd();
+        const Eigen::Vector3d rpy = RotationUtils::degrees(RotationUtils::toRollPitchYaw(model.rotation()));
+        const Eigen::Vector3d rotation_sd = RotationUtils::degrees(sd.rotation);
+        const double fx = model.focalLength().x();
+        const double fov_sd = RotationUtils::degrees(2.0 * sd.focal_length.x() / (1.0 + fx * fx));
         RCLCPP_INFO(get_logger(),
-            "%s stage %u frames %zu residuals %zu | HFOV %.2f deg | roll/pitch/yaw %+.2f/%+.2f/%+.2f deg (sd %.2f/%.2f/%.2f) "
-            "| c %+.4f/%+.4f (sd %.4f/%.4f) | f/f %.4f (sd %.4f) | lambda %+.4f (sd %.4f) | %.2f s",
-            valid() ? "valid" : "invalid", _stage, frames, residuals,
-            model.hfov() / degree, rpy.x(), rpy.y(), rpy.z(), sd[0] / degree, sd[1] / degree, sd[2] / degree,
-            model.principal_point.x(), model.principal_point.y(), sd[5], sd[6],
-            model.focal_length.y() / model.focal_length.x(), sd[3], model.distortion, sd[7], seconds);
+            "%s stage %u frames %zu errors %zu passes %d | FOV %.2f deg (sd %.3f) | roll/pitch/yaw %+.2f/%+.2f/%+.2f deg (sd %.3f/%.3f/%.3f) "
+            "| c %+.4f/%+.4f (sd %.4f/%.4f) | fy/fx %.4f | lambda %+.4f (sd %.4f) | %.2f s",
+            _calibration.valid() ? "valid" : "invalid", _calibration.stage(), frames, _calibration.errorCount(), _calibration.passCount(),
+            RotationUtils::degrees(model.fov()), fov_sd, rpy.x(), rpy.y(), rpy.z(), rotation_sd.x(), rotation_sd.y(), rotation_sd.z(),
+            model.principalPoint().x(), model.principalPoint().y(), sd.principal_point.x(), sd.principal_point.y(),
+            model.focalLength().y() / fx, model.distortion(), sd.distortion, seconds);
     }
 };
 
