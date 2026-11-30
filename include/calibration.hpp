@@ -38,7 +38,6 @@ struct CalibrationParameters
     int passes = 2;
     double feature_convergence = 1.0;
     ModelSd process_noise {Eigen::Vector3d::Constant(RotationUtils::radians(0.018)), Eigen::Vector2d::Constant(3e-5), Eigen::Vector2d::Constant(3e-4), 1e-4};
-    ModelSd valid_sd {Eigen::Vector3d::Constant(RotationUtils::radians(0.5)), Eigen::Vector2d::Constant(0.01), Eigen::Vector2d::Constant(0.025), 0.01};
 };
 
 class Calibration
@@ -96,11 +95,6 @@ public:
     int passCount() const
     {
         return _pass_count;
-    }
-
-    bool valid() const
-    {
-        return _estimate && (_estimate->sd().toVector().array() <= _parameters.valid_sd.toVector().array()).all();
     }
 
 private:

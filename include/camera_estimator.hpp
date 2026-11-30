@@ -117,11 +117,6 @@ private:
         process_noise.focal_length.setConstant(declare_parameter<double>("camera_estimator.process_noise.focal_length", process_noise.focal_length.x()));
         process_noise.principal_point.setConstant(declare_parameter<double>("camera_estimator.process_noise.principal_point", process_noise.principal_point.x()));
         process_noise.distortion = declare_parameter<double>("camera_estimator.process_noise.distortion", process_noise.distortion);
-        ModelSd& valid_sd = parameters.valid_sd;
-        valid_sd.rotation.setConstant(RotationUtils::radians(declare_parameter<double>("camera_estimator.valid_sd.rotation_deg", RotationUtils::degrees(valid_sd.rotation.x()))));
-        valid_sd.focal_length.setConstant(declare_parameter<double>("camera_estimator.valid_sd.focal_length", valid_sd.focal_length.x()));
-        valid_sd.principal_point.setConstant(declare_parameter<double>("camera_estimator.valid_sd.principal_point", valid_sd.principal_point.x()));
-        valid_sd.distortion = declare_parameter<double>("camera_estimator.valid_sd.distortion", valid_sd.distortion);
         return parameters;
     }
 
@@ -205,7 +200,7 @@ private:
 
         ifc_msgs::msg::CameraInfo message;
         message.header.stamp = now();
-        message.status.value = _calibration.valid() ? ifc_msgs::msg::Status::VALID : ifc_msgs::msg::Status::INVALID;
+        message.status.value = _calibration.estimate() ? ifc_msgs::msg::Status::VALID : ifc_msgs::msg::Status::INVALID;
         message.stage = _calibration.stage();
         message.rotation.fill(nan);
         message.rotation_sd.fill(nan);
@@ -253,9 +248,9 @@ private:
         const double fx = model.focalLength().x();
         const double fov_sd = RotationUtils::degrees(2.0 * sd.focal_length.x() / (1.0 + fx * fx));
         RCLCPP_INFO(get_logger(),
-            "%s stage %u frames %zu errors %zu passes %d | FOV %.2f deg (sd %.3f) | roll/pitch/yaw %+.2f/%+.2f/%+.2f deg (sd %.3f/%.3f/%.3f) "
+            "stage %u frames %zu errors %zu passes %d | FOV %.2f deg (sd %.3f) | roll/pitch/yaw %+.2f/%+.2f/%+.2f deg (sd %.3f/%.3f/%.3f) "
             "| c %+.4f/%+.4f (sd %.4f/%.4f) | fy/fx %.4f | lambda %+.4f (sd %.4f) | %.2f s",
-            _calibration.valid() ? "valid" : "invalid", _calibration.stage(), frames, _calibration.errorCount(), _calibration.passCount(),
+            _calibration.stage(), frames, _calibration.errorCount(), _calibration.passCount(),
             RotationUtils::degrees(model.fov()), fov_sd, rpy.x(), rpy.y(), rpy.z(), rotation_sd.x(), rotation_sd.y(), rotation_sd.z(),
             model.principalPoint().x(), model.principalPoint().y(), sd.principal_point.x(), sd.principal_point.y(),
             model.focalLength().y() / fx, model.distortion(), sd.distortion, seconds);
