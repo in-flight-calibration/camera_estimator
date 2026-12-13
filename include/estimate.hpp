@@ -45,16 +45,6 @@ struct ModelTangent
             model.principalPoint() + delta.segment<2>(5),
             model.distortion() + delta[7]};
     }
-
-    static Vector8 deviation(const CameraModel& model, const CameraModel& reference)
-    {
-        Vector8 delta;
-        delta << RotationUtils::log(Eigen::Quaterniond(model.rotation() * reference.rotation().conjugate())),
-            model.focalLength() - reference.focalLength(),
-            model.principalPoint() - reference.principalPoint(),
-            model.distortion() - reference.distortion();
-        return delta;
-    }
 };
 
 struct Estimate

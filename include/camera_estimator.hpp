@@ -181,6 +181,12 @@ private:
 
         if (!_calibration.update(batch, reset))
         {
+            if (_calibration.errorCount() == 0)
+            {
+                RCLCPP_WARN(get_logger(), "no errors found (size: %zu, stage: %u, terrain %s)",
+                    batch.messages.size(), _calibration.stage(), batch.terrain ? "ok" : "nok");
+            }
+
             return;
         }
 
