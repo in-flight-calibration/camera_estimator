@@ -207,7 +207,7 @@ void print(const camera_estimator::Calibration& calibration)
         model.principalPoint().x(), model.principalPoint().y(), model.distortion(), sd.distortion);
 }
 
-std::optional<camera_estimator::Estimate> estimate(const camera_estimator::CameraModel& truth)
+std::optional<camera_estimator::Estimate> estimate(const camera_estimator::CameraModel& truth, bool fixed_principal_point)
 {
     const auto grid = terrain();
     const auto all = messages(truth, grid);
@@ -215,6 +215,7 @@ std::optional<camera_estimator::Estimate> estimate(const camera_estimator::Camer
     camera_estimator::CalibrationParameters parameters;
     parameters.process_noise = {};
     parameters.horizon_sd = 0.005;
+    parameters.fixed_principal_point = fixed_principal_point;
     // independent 0.0015 noise on 40 matches per frame
     camera_estimator::Calibration calibration(parameters, {.camera_offset = camera_offset, .sd = 0.0015 / std::sqrt(40.0)}, {});
 
@@ -245,7 +246,7 @@ int main()
     camera_estimator::CameraModel truth(rotation, pinhole_camera.focalLength(), Eigen::Vector2d(0.01, -0.02), 0.0);
     bool ok = true;
 
-    const auto pinhole = estimate(truth);
+    const auto pinhole = estimate(truth, false);
     ok &= check(pinhole.has_value(), "pinhole estimate");
 
     if (pinhole)
@@ -259,13 +260,25 @@ int main()
     }
 
     truth = camera_estimator::CameraModel(truth.rotation(), truth.focalLength(), truth.principalPoint(), -0.08);
-    const auto distorted = estimate(truth);
+    const auto distorted = estimate(truth, false);
     ok &= check(distorted.has_value(), "distorted estimate");
 
     if (distorted)
     {
         ok &= check(RotationUtils::degrees(std::abs(distorted->model.fov() - truth.fov())) < 0.2, "distorted FOV within 0.2 deg");
         ok &= check(std::abs(distorted->model.distortion() - truth.distortion()) < 0.005, "distortion within 0.005");
+    }
+
+    truth = camera_estimator::CameraModel(truth.rotation(), truth.focalLength(), Eigen::Vector2d::Zero(), truth.distortion());
+    const auto fixed = estimate(truth, true);
+    ok &= check(fixed.has_value(), "fixed principal point estimate");
+
+    if (fixed)
+    {
+        const Eigen::Vector3d error = RotationUtils::degrees(Eigen::Vector3d(RotationUtils::toRollPitchYaw(fixed->model.rotation()) - RotationUtils::toRollPitchYaw(truth.rotation())));
+        ok &= check(error.cwiseAbs().maxCoeff() < 0.2, "fixed principal point: rotation within 0.2 deg");
+        ok &= check(std::abs(fixed->model.distortion() - truth.distortion()) < 0.005, "fixed principal point: distortion within 0.005");
+        ok &= check(fixed->model.principalPoint().isZero(0.0) && fixed->sd().principal_point.isZero(0.0), "principal point fixed at the centre");
     }
 
     std::printf("%s\n", ok ? "PASS" : "FAIL");

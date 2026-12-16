@@ -37,6 +37,7 @@ struct CalibrationParameters
     double horizon_sd = 0.1;
     int passes = 2;
     double feature_convergence = 1.0;
+    bool fixed_principal_point = false;
     ModelSd process_noise {Eigen::Vector3d::Constant(RotationUtils::radians(0.018)), Eigen::Vector2d::Constant(3e-5), Eigen::Vector2d::Constant(3e-4), 1e-4};
 };
 
@@ -71,7 +72,7 @@ public:
             case State::Features:
                 _estimate->predict((time - _time).seconds(), _parameters.process_noise);
                 _time = time;
-                return updateFeatures(batch);
+                return _parameters.fixed_principal_point ? updateFeatures<6>(batch) : updateFeatures<8>(batch);
         }
 
         return false;
@@ -154,19 +155,38 @@ private:
         return true;
     }
 
+    template <int N>
+    static Eigen::Matrix<double, 8, N> fittedParameters()
+    {
+        if constexpr (N == 8)
+        {
+            return Eigen::Matrix<double, 8, 8>::Identity();
+        }
+        else
+        {
+            static_assert(N == 6);
+            Eigen::Matrix<double, 8, 6> fitted = Eigen::Matrix<double, 8, 6>::Zero();
+            fitted.topLeftCorner<5, 5>().setIdentity();
+            fitted(7, 5) = 1.0;
+            return fitted;
+        }
+    }
+
+    template <int N>
     bool updateFeatures(const Batch& batch)
     {
         // x is the tangent step from the current model, so the prior is x̂ = 0 with the current covariance.
         const CameraModel prior_model = _estimate->model;
-        const Fit<8> prior {Vector8::Zero(), _estimate->covariance};
-        const auto model = [&prior_model](const Vector8& x) { return ModelTangent::retract(prior_model, x); };
-        Fit<8> posterior = prior;
+        const Eigen::Matrix<double, 8, N> fitted = fittedParameters<N>();
+        const Fit<N> prior {Parameters<N>::Zero(), fitted.transpose() * _estimate->covariance * fitted};
+        const auto model = [&prior_model, &fitted](const Parameters<N>& x) { return ModelTangent::retract(prior_model, fitted * x); };
+        Fit<N> posterior = prior;
 
         for (_pass_count = 1; _pass_count <= _parameters.passes; ++_pass_count)
         {
             const auto errors = _feature_method.errors(batch, model(posterior.parameters));
             _error_count = errors.size();
-            const auto fit = _solver.solve<8>(errors, prior, posterior.parameters, model);
+            const auto fit = _solver.solve<N>(errors, prior, posterior.parameters, model);
 
             if (!fit)
             {
@@ -183,7 +203,7 @@ private:
             }
         }
 
-        _estimate = Estimate {model(posterior.parameters), posterior.covariance};
+        _estimate = Estimate {model(posterior.parameters), fitted * posterior.covariance * fitted.transpose()};
         _stage = ifc_msgs::msg::CameraInfo::STAGE_FINE_ESTIMATION;
         return true;
     }

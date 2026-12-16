@@ -112,11 +112,20 @@ private:
         parameters.horizon_sd = declare_parameter<double>("camera_estimator.horizon.sd", parameters.horizon_sd);
         parameters.passes = declare_parameter<int>("camera_estimator.feature.passes", parameters.passes);
         parameters.feature_convergence = declare_parameter<double>("camera_estimator.feature.convergence", parameters.feature_convergence);
+        parameters.fixed_principal_point = declare_parameter<bool>("camera_estimator.fixed_principal_point", parameters.fixed_principal_point);
         ModelSd& process_noise = parameters.process_noise;
         process_noise.rotation.setConstant(RotationUtils::radians(declare_parameter<double>("camera_estimator.process_noise.rotation_deg", RotationUtils::degrees(process_noise.rotation.x()))));
         process_noise.focal_length.setConstant(declare_parameter<double>("camera_estimator.process_noise.focal_length", process_noise.focal_length.x()));
         process_noise.principal_point.setConstant(declare_parameter<double>("camera_estimator.process_noise.principal_point", process_noise.principal_point.x()));
         process_noise.distortion = declare_parameter<double>("camera_estimator.process_noise.distortion", process_noise.distortion);
+
+        if (parameters.fixed_principal_point && !(initial_sd.principal_point.isZero(0.0) && process_noise.principal_point.isZero(0.0)))
+        {
+            RCLCPP_WARN(get_logger(), "fixed principal point: initial.principal_point_sd and process_noise.principal_point should be 0, using 0");
+            initial_sd.principal_point.setZero();
+            process_noise.principal_point.setZero();
+        }
+
         return parameters;
     }
 
