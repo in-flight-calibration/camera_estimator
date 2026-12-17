@@ -94,11 +94,11 @@ std::optional<Eigen::Vector2d> project(const camera_estimator::CameraModel& mode
 
 void fill(ifc_msgs::msg::AutopilotTelemetry& telemetry, const Eigen::Quaterniond& attitude, const Eigen::Vector3d& position, const ifc_tools::TerrainOrigin& origin)
 {
-    telemetry.attitude = {static_cast<float>(attitude.x()), static_cast<float>(attitude.y()), static_cast<float>(attitude.z()), static_cast<float>(attitude.w())};
-    telemetry.position = {static_cast<float>(position.x()), static_cast<float>(position.y()), static_cast<float>(position.z())};
-    telemetry.ref_lat = origin.ref_lat();
-    telemetry.ref_lon = origin.ref_lon();
-    telemetry.ref_alt = origin.ref_alt();
+    telemetry.attitude.q = {static_cast<float>(attitude.x()), static_cast<float>(attitude.y()), static_cast<float>(attitude.z()), static_cast<float>(attitude.w())};
+    telemetry.local_position.position = {static_cast<float>(position.x()), static_cast<float>(position.y()), static_cast<float>(position.z())};
+    telemetry.local_position.ref_lat = origin.ref_lat();
+    telemetry.local_position.ref_lon = origin.ref_lon();
+    telemetry.local_position.ref_alt = origin.ref_alt();
 }
 
 void horizon(ifc_msgs::msg::Horizon& horizon, const camera_estimator::CameraModel& truth, const Eigen::Quaterniond& attitude, const Eigen::Vector3d& camera_position, std::mt19937& rng)

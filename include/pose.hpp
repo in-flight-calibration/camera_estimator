@@ -15,8 +15,10 @@ struct Pose
 
     static std::optional<Pose> fromTelemetry(const ifc_msgs::msg::AutopilotTelemetry& telemetry, const Eigen::Vector3d& camera_offset)
     {
-        const Eigen::Vector4d q(telemetry.attitude[0], telemetry.attitude[1], telemetry.attitude[2], telemetry.attitude[3]);
-        const Eigen::Vector3d position(telemetry.position[0], telemetry.position[1], telemetry.position[2]);
+        const auto& att = telemetry.attitude;
+        const auto& lp = telemetry.local_position;
+        const Eigen::Vector4d q(att.q[0], att.q[1], att.q[2], att.q[3]);
+        const Eigen::Vector3d position(lp.position[0], lp.position[1], lp.position[2]);
 
         if (!q.allFinite() || !position.allFinite())
         {

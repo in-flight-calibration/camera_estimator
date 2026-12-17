@@ -122,7 +122,8 @@ private:
 
     static bool sameOrigin(const ifc_msgs::msg::AutopilotTelemetry& telemetry, const ifc_tools::TerrainOrigin& origin)
     {
-        return telemetry.ref_lat == origin.ref_lat() && telemetry.ref_lon == origin.ref_lon() && telemetry.ref_alt == origin.ref_alt();
+        const auto& lp = telemetry.local_position;
+        return lp.ref_lat == origin.ref_lat() && lp.ref_lon == origin.ref_lon() && lp.ref_alt == origin.ref_alt();
     }
 };
 
