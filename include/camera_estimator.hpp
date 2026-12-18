@@ -3,6 +3,7 @@
 #include <calibration.hpp>
 #include <camera_model.hpp>
 #include <estimate.hpp>
+#include <ifc_tools/common/performance_monitor.hpp>
 #include <ifc_tools/common/rotation_utils.hpp>
 #include <ifc_tools/receiver/terrain_receiver.hpp>
 #include <method/feature/feature_method.hpp>
@@ -35,7 +36,8 @@ class CameraEstimator final : public rclcpp::Node
 public:
     CameraEstimator()
         : rclcpp::Node("camera_estimator"),
-          _calibration(calibrationParameters(), featureParameters(), solverParameters())
+          _calibration(calibrationParameters(), featureParameters(), solverParameters()),
+          _performance_monitor(std::make_shared<ifc_tools::PerformanceMonitor>("camera_estimator"))
     {
         _batch_size = static_cast<std::size_t>(declare_parameter<int>("camera_estimator.batch_size", 100));
         _debug = declare_parameter<bool>("camera_estimator.debug", false);
@@ -63,11 +65,18 @@ public:
             std::chrono::milliseconds(declare_parameter<int>("camera_estimator.update_ms", 1000)),
             [this]() { update(); },
             _update_group);
+
+        const std::string performance_topic = declare_parameter<std::string>("camera_estimator.performance_topic", "/camera_estimator/performance");
+
+        if (!performance_topic.empty())
+        {
+            _performance_monitor->setTopic(performance_topic);
+        }
     }
 
     std::vector<rclcpp::Node::SharedPtr> children() const
     {
-        return {_terrain};
+        return {_terrain, _performance_monitor};
     }
 
 private:
@@ -80,6 +89,7 @@ private:
     bool _reset = false;
 
     std::shared_ptr<ifc_tools::TerrainReceiver> _terrain;
+    std::shared_ptr<ifc_tools::PerformanceMonitor> _performance_monitor;
     rclcpp::CallbackGroup::SharedPtr _receive_group;
     rclcpp::CallbackGroup::SharedPtr _update_group;
     rclcpp::Publisher<ifc_msgs::msg::CameraInfo>::SharedPtr _publisher;
@@ -187,8 +197,11 @@ private:
         }
 
         const auto begin = std::chrono::steady_clock::now();
+        _performance_monitor->start();
+        const bool updated = _calibration.update(batch, reset);
+        _performance_monitor->stop();
 
-        if (!_calibration.update(batch, reset))
+        if (!updated)
         {
             if (_calibration.errorCount() == 0)
             {
